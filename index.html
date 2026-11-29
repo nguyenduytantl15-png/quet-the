@@ -102,7 +102,9 @@ ol li{margin-bottom:6px}
 .sc-top{padding:8px 12px;background:#111827;display:flex;gap:8px;align-items:center;font-size:14px;padding-top:max(8px,env(safe-area-inset-top))}
 .sc-q{padding:6px 12px;background:#0b1220;font-size:14px;color:#cbd5e1;max-height:48px;overflow:hidden}
 .sc-cam{flex:1;position:relative;display:flex;align-items:center;justify-content:center;min-height:0;overflow:hidden}
-.sc-cam canvas{max-width:100%;max-height:100%}
+.sc-cam video{width:100%;height:100%;object-fit:contain;display:block}
+.sc-cam #scCv{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.sc-fps{position:absolute;right:8px;bottom:6px;font-size:11px;color:#9ca3af;background:rgba(0,0,0,.5);padding:1px 6px;border-radius:6px}
 .sc-count{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:6px 16px;border-radius:999px;font-size:26px;font-weight:800;white-space:nowrap}
 .sc-start{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px}
 .sc-bot{background:#111827;padding:8px 10px;padding-bottom:max(8px,env(safe-area-inset-bottom))}
@@ -122,7 +124,7 @@ ol li{margin-bottom:6px}
 <div id="printArea"></div>
 <div id="toast"></div>
 
-<script>
+<script id="detSrc">
 // ===== PLK DETECTOR (shared) =====
 const PLK_CODES=[3003,65420,48216,45516,45075,47011,43993,46667,45574,47818,49576,43902,45244,49511,44080,49088,44098,44883,44201,43943,45461,49174,45327,47735,45291,49500,49553,44756,43479,43680,48997,47109,44771,46504,44810,47789,54406,52210,52930,55527,54964,46535,57316,54810,53145,56871,52412,53162,44648,54372,52257,44055,38706,35252,23808,25014,8103,2614,24361,52595,22867,34023,42326];
 const PLK = (function(){
@@ -150,10 +152,15 @@ const PLK = (function(){
     const ii=buf.ii,bin=buf.bin,stack=buf.stack,list=buf.list,W1=w+1;
     for(let y=0;y<h;y++){let s=0;const r=y*w,o=(y+1)*W1,p=y*W1;for(let x=0;x<w;x++){s+=gray[r+x];ii[o+x+1]=ii[p+x+1]+s;}}
     const R=Math.max(8,Math.round(Math.min(w,h)/14));
-    for(let y=0;y<h;y++){const y0=Math.max(0,y-R),y1=Math.min(h,y+R+1);
-      for(let x=0;x<w;x++){const x0=Math.max(0,x-R),x1=Math.min(w,x+R+1);
-        const s=ii[y1*W1+x1]-ii[y0*W1+x1]-ii[y1*W1+x0]+ii[y0*W1+x0];const m=s/((y1-y0)*(x1-x0));
-        const g=gray[y*w+x];bin[y*w+x]=(g<m-Math.max(6,m*0.1))?1:0;}}
+    if(!buf.xa||buf.xa.length!==w){buf.xa=new Int32Array(w);buf.xb=new Int32Array(w);buf.xw=new Int32Array(w);}
+    const xa=buf.xa,xb=buf.xb,xw=buf.xw;
+    for(let x=0;x<w;x++){xa[x]=x-R<0?0:x-R;xb[x]=x+R+1>w?w:x+R+1;xw[x]=xb[x]-xa[x];}
+    for(let y=0;y<h;y++){const y0=y-R<0?0:y-R,y1=y+R+1>h?h:y+R+1,r0=y0*W1,r1=y1*W1,hh=y1-y0,row=y*w;
+      for(let x=0;x<w;x++){const a=xa[x],b=xb[x];
+        const s=ii[r1+b]-ii[r0+b]-ii[r1+a]+ii[r0+a];
+        // g < m - max(6, m*0.1)  <=>  g*area < s - max(6*area, s*0.1)
+        const area=hh*xw[x];const t=s*0.1>6*area?s*0.9:s-6*area;
+        bin[row+x]=(gray[row+x]*area<t)?1:0;}}
     const sample=(x,y)=>{if(x<0)x=0;if(y<0)y=0;if(x>w-1.001)x=w-1.001;if(y>h-1.001)y=h-1.001;
       const xi=x|0,yi=y|0,fx=x-xi,fy=y-yi,i=yi*w+xi;
       return (gray[i]*(1-fx)+gray[i+1]*fx)*(1-fy)+(gray[i+w]*(1-fx)+gray[i+w+1]*fx)*fy;};
@@ -203,7 +210,7 @@ const PLK = (function(){
       const ctr=M(0.5,0.5);const mids=[M(0.5,0),M(1,0.5),M(0.5,1),M(0,0.5)];
       let sbest=0,sv=9;for(let s=0;s<4;s++){const vx=mids[s][0]-ctr[0],vy=mids[s][1]-ctr[1];const t=vy/Math.hypot(vx,vy);if(t<sv){sv=t;sbest=s;}}
       const j=(sbest-k+4)%4;
-      const det={id,letter:'ABCD'[j],dist:bd,corners:q,center:ctr,size:minSide};
+      const det={id,letter:'ABCD'[j],dist:bd,corners:q,center:ctr,size:minSide,amb:sv>-0.77};
       const prev=found.get(id);if(!prev||prev.dist>bd)found.set(id,det);
     }
     return [...found.values()];
@@ -766,13 +773,13 @@ function initScanner(){
   S.innerHTML=`<div class="sc-top"><b>🃏 ${PH.test?'Thử quét':'Phòng '+esc(PH.room||'?')}</b><span id="scConn" class="small"></span><span class="sp"></span>
     <select id="scRes" style="background:#1f2937;color:#fff;border-color:#374151;padding:4px"><option value="960">Nhanh</option><option value="1280">Chuẩn</option><option value="1600">Xa (chậm)</option></select></div>
    <div class="sc-q" id="scQ">${PH.test?'Chế độ thử: đưa thẻ trước camera để kiểm tra thẻ in có đọc được không.':'Đang chờ laptop bắt đầu tiết học…'}</div>
-   <div class="sc-cam"><canvas id="scCv"></canvas><div class="sc-count" id="scCount" style="display:none"></div>
+   <div class="sc-cam" id="scCam"><canvas id="scCv"></canvas><span class="sc-fps" id="scFps"></span><div class="sc-count" id="scCount" style="display:none"></div>
     <div class="sc-start" id="scStart">${(!PH.test&&!PH.room)?'<p>Chưa có thông tin phòng.<br>Hãy quét mã QR trên laptop (mục ▶ Trình chiếu) để mở trang này.</p>':'<p style="font-size:17px">Cầm điện thoại dọc, lia chậm qua cả lớp.<br>Đứng cách học sinh khoảng 3–6 m là tốt nhất.</p><button class="pri big" id="scGo">📷 Bật camera</button>'}<p class="small" style="color:#94a3b8">Nếu không bật được camera: mở trang bằng <b>Chrome</b> (không dùng trình duyệt trong Zalo) và cho phép quyền Camera.</p></div></div>
    <div class="sc-bot">${PH.test?`<div class="sc-btns"><button id="scClear">🧹 Xóa kết quả thử</button></div>`:`<div class="sc-btns"><button id="scPrev">◀</button><button id="scShow">👁 Đáp án</button><button id="scReset">⟳ Quét lại</button><button id="scNext">▶</button></div>`}
     <div class="sc-zoom" id="scZoomBox" style="display:none">🔍<input type="range" id="scZoom"><span id="scZoomV"></span></div>
     <div class="sc-miss" id="scMiss"></div></div>`;
   $('#scRes').value=String(PH.maxSide);$('#scRes').onchange=e=>{PH.maxSide=+e.target.value;try{const s=JSON.parse(localStorage.getItem('quetthe_phone')||'{}');s.maxSide=PH.maxSide;localStorage.setItem('quetthe_phone',JSON.stringify(s));}catch(_){}};
-  PH.cv=$('#scCv');PH.ctx=PH.cv.getContext('2d',{willReadFrequently:true});
+  PH.cv=$('#scCv');PH.ctx=PH.cv.getContext('2d');
   $('#scGo')&&($('#scGo').onclick=startCam);
   if(PH.test){$('#scClear').onclick=()=>{PH.seen={};updScanUI();};}
   else{
@@ -812,54 +819,82 @@ function updScanUI(){
 async function startCam(){
   try{
     const st=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});
-    PH.video=document.createElement('video');PH.video.setAttribute('playsinline','');PH.video.muted=true;PH.video.srcObject=st;await PH.video.play();
+    PH.video=document.createElement('video');PH.video.setAttribute('playsinline','');PH.video.muted=true;PH.video.srcObject=st;$('#scCam').insertBefore(PH.video,PH.cv);await PH.video.play();
     PH.track=st.getVideoTracks()[0];
     $('#scStart').style.display='none';$('#scCount').style.display='';
     try{const cap=PH.track.getCapabilities?PH.track.getCapabilities():{};if(cap.zoom){const z=$('#scZoom');z.min=cap.zoom.min;z.max=Math.min(cap.zoom.max,8);z.step=cap.zoom.step||0.1;z.value=PH.track.getSettings().zoom||cap.zoom.min;$('#scZoomV').textContent=(+z.value).toFixed(1)+'×';$('#scZoomBox').style.display='flex';
       z.oninput=()=>{PH.track.applyConstraints({advanced:[{zoom:+z.value}]}).catch(()=>{});$('#scZoomV').textContent=(+z.value).toFixed(1)+'×';};}}catch(_){}
     try{if(navigator.wakeLock)PH.wake=await navigator.wakeLock.request('screen');document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&navigator.wakeLock)try{PH.wake=await navigator.wakeLock.request('screen');}catch(_){}});}catch(_){}
-    PH.running=true;requestAnimationFrame(scanLoop);
+    PH.running=true;initWorkers();requestAnimationFrame(scanLoop);setInterval(()=>{$('#scFps').textContent=PH.fpsN+' lần đọc/giây';PH.fpsN=0;},1000);
   }catch(e){alert('Không bật được camera: '+e.message+'\n\nHãy mở trang bằng Chrome và cho phép quyền Camera.');}
 }
-let grayBuf=null;
-function fitCv(){const b=PH.cv.parentElement;if(!b||!PH.cv.width)return;const k=Math.min(b.clientWidth/PH.cv.width,b.clientHeight/PH.cv.height);PH.cv.style.width=Math.floor(PH.cv.width*k)+'px';PH.cv.style.height=Math.floor(PH.cv.height*k)+'px';}
-window.addEventListener('resize',()=>MODE==='scan'&&fitCv());
+// ---- frame grabbing + workers ----
+const grab={cv:null,ctx:null};PH.workers=[];PH.fpsN=0;PH.dets=[];PH.detT=0;PH.seq=0;PH.lastSeq=0;PH.sc=1;
+function initWorkers(){
+  const n=Math.min(2,Math.max(1,(navigator.hardwareConcurrency||2)-1));
+  try{
+    const src=$('#detSrc').textContent+"\nonmessage=function(e){var m=e.data;var d=[];try{d=PLK.detect(new Uint8Array(m.buf),m.w,m.h);}catch(err){}postMessage({d:d,seq:m.seq,buf:m.buf,sc:m.sc},[m.buf]);};";
+    const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+    for(let i=0;i<n;i++){const w=new Worker(url);w.busy=false;w.pool=null;w.onmessage=e=>{w.busy=false;w.pool=e.data.buf;onResult(e.data.d,e.data.seq,e.data.sc);};w.onerror=()=>{w.dead=true;};PH.workers.push(w);}
+  }catch(e){console.warn('Worker không khả dụng, dùng luồng chính',e);PH.workers=[];}
+}
+function grabFrame(target){
+  const v=PH.video,vw=v.videoWidth,vh=v.videoHeight,sc=Math.min(1,PH.maxSide/Math.max(vw,vh)),w=Math.round(vw*sc),h=Math.round(vh*sc);
+  if(!grab.cv){grab.cv=document.createElement('canvas');}
+  if(grab.cv.width!==w||grab.cv.height!==h){grab.cv.width=w;grab.cv.height=h;grab.ctx=grab.cv.getContext('2d',{willReadFrequently:true});}
+  grab.ctx.drawImage(v,0,0,w,h);const d=grab.ctx.getImageData(0,0,w,h).data;
+  let g=target&&target.byteLength===w*h?new Uint8Array(target):new Uint8Array(w*h);
+  for(let i=0,j=0;j<g.length;i+=4,j++)g[j]=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8;
+  return {g,w,h,sc};
+}
 function scanLoop(){
   if(!PH.running)return;
   const v=PH.video;
   if(v.readyState>=2&&v.videoWidth){
-    const vw=v.videoWidth,vh=v.videoHeight,sc=Math.min(1,PH.maxSide/Math.max(vw,vh)),w=Math.round(vw*sc),h=Math.round(vh*sc);
-    if(PH.cv.width!==w||PH.cv.height!==h){PH.cv.width=w;PH.cv.height=h;fitCv();}
-    const ctx=PH.ctx;ctx.drawImage(v,0,0,w,h);
-    const d=ctx.getImageData(0,0,w,h).data;if(!grayBuf||grayBuf.length!==w*h)grayBuf=new Uint8Array(w*h);
-    for(let i=0,j=0;j<grayBuf.length;i+=4,j++)grayBuf[j]=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8;
-    let dets=[];try{dets=PLK.detect(grayBuf,w,h);}catch(e){console.error(e);}
-    handleDets(dets);drawDets(dets,w);
+    const live=PH.workers.filter(w=>!w.dead);
+    if(live.length){const w=live.find(x=>!x.busy);
+      if(w){const f=grabFrame(w.pool);w.busy=true;w.pool=null;w.postMessage({buf:f.g.buffer,w:f.w,h:f.h,seq:++PH.seq,sc:f.sc},[f.g.buffer]);}}
+    else{const f=grabFrame(null);let d=[];try{d=PLK.detect(f.g,f.w,f.h);}catch(e){}onResult(d,++PH.seq,f.sc);}
   }
+  drawOverlay();
   requestAnimationFrame(scanLoop);
+}
+function onResult(dets,seq,sc){
+  PH.fpsN++;if(seq<PH.lastSeq)return;PH.lastSeq=seq;
+  handleDets(dets);PH.dets=dets;PH.detT=Date.now();PH.sc=sc;
 }
 function handleDets(dets){
   const now=Date.now();let changed=false;
   for(const d of dets){const c=String(d.id);
-    const s=PH.stab[c];if(s&&s.l===d.letter&&now-s.t<1500){s.n++;s.t=now;}else PH.stab[c]={l:d.letter,n:1,t:now};
-    const ok=PH.stab[c].n>=2;d.ok=ok;
+    if(d.amb){d.ok=false;continue;} // thẻ đang nghiêng ~45° (đang xoay) – chưa ghi
+    const s=PH.stab[c];const same=s&&s.l===d.letter&&now-s.t<1500;
+    PH.stab[c]={l:d.letter,n:same?s.n+1:1,t:now};
+    const ok=d.dist===0||PH.stab[c].n>=2;d.ok=ok;
     if(!ok)continue;
     if(PH.test){if(PH.seen[c]!==d.letter){PH.seen[c]=d.letter;changed=true;}continue;}
     if(!PH.live||!FB.ready)continue;
     const known=!Object.keys(PH.roster).length||PH.roster[c]!==undefined;d.known=known;if(!known)continue;
-    if(PH.sent[c]!==d.letter){PH.sent[c]=d.letter;PH.resp[c]=d.letter;rref(`resp/${PH.live.sid}/${PH.live.q}/${c}`).set(d.letter);changed=true;if(navigator.vibrate)navigator.vibrate(15);}
+    if(PH.sent[c]!==d.letter){const was=PH.sent[c];PH.sent[c]=d.letter;PH.resp[c]=d.letter;rref(`resp/${PH.live.sid}/${PH.live.q}/${c}`).set(d.letter);changed=true;d.changed=!!was;if(navigator.vibrate)navigator.vibrate(was?[15,60,15]:15);}
   }
   if(changed)updScanUI();
 }
-function drawDets(dets,w){
-  const ctx=PH.ctx,L=PH.live;const lw=Math.max(2,w/320);
-  for(const d of dets){
+function drawOverlay(){
+  const cv=PH.cv,box=cv.parentElement,dpr=window.devicePixelRatio||1,cw=box.clientWidth,ch=box.clientHeight;
+  if(cv.width!==Math.round(cw*dpr)||cv.height!==Math.round(ch*dpr)){cv.width=Math.round(cw*dpr);cv.height=Math.round(ch*dpr);}
+  const ctx=PH.ctx;ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cv.width,cv.height);
+  const v=PH.video;if(!v||!v.videoWidth||Date.now()-PH.detT>600)return;
+  const vw=v.videoWidth,vh=v.videoHeight,k=Math.min(cw/vw,ch/vh),ox=(cw-vw*k)/2,oy=(ch-vh*k)/2,f=k/PH.sc;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const L=PH.live;
+  for(const d of PH.dets){
     let col='#facc15';
     if(d.ok){col='#3b82f6';if(PH.test)col='#22c55e';else if(d.known===false)col='#9ca3af';else if(L&&L.show&&L.correct>=0)col=d.letter===LET[L.correct]?'#22c55e':'#ef4444';}
-    ctx.lineWidth=lw*1.6;ctx.strokeStyle=col;ctx.fillStyle=col+'55';ctx.beginPath();d.corners.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();ctx.fill();ctx.stroke();
-    const showL=PH.test||(L&&L.show);const label=showL?`${d.id}·${d.letter}`:`${d.id}`;
-    const fs=Math.max(14,Math.min(40,d.size*0.45));ctx.font=`bold ${fs}px system-ui,sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';
-    const tw=ctx.measureText(label).width+10;ctx.fillStyle='rgba(0,0,0,.7)';ctx.fillRect(d.center[0]-tw/2,d.center[1]-fs*0.65,tw,fs*1.3);ctx.fillStyle='#fff';ctx.fillText(label,d.center[0],d.center[1]);
+    const P=d.corners.map(p=>[ox+p[0]*f,oy+p[1]*f]);
+    ctx.lineWidth=3;ctx.strokeStyle=col;ctx.fillStyle=col+'55';ctx.beginPath();P.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();ctx.fill();ctx.stroke();
+    const showL=PH.test||(L&&L.show);const label=d.amb?`${d.id}`:(showL?`${d.id}·${d.letter}`:`${d.id}`);
+    const cx=ox+d.center[0]*f,cy=oy+d.center[1]*f,fs=Math.max(13,Math.min(30,d.size*f*0.45));
+    ctx.font=`bold ${fs}px system-ui,sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';
+    const tw=ctx.measureText(label).width+10;ctx.fillStyle='rgba(0,0,0,.7)';ctx.fillRect(cx-tw/2,cy-fs*0.65,tw,fs*1.3);ctx.fillStyle='#fff';ctx.fillText(label,cx,cy);
   }
 }
 // ================= START =================
