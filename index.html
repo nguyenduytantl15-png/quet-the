@@ -311,6 +311,12 @@ async function loadDB(){
   if(d)DB=Object.assign(DB,d);
   if(!DB.cfg)DB.cfg={};if(!DB.cfg.room){DB.cfg.room=roomCode();}
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist();}catch(_){}
+  const mh=location.hash.match(/^#cfg=([A-Za-z0-9_\-]+)/);
+  if(mh){try{const c=slimCfg(JSON.parse(b64d(mh[1])));
+      if(c.apiKey&&c.databaseURL){const same=DB.cfg.firebase&&DB.cfg.firebase.databaseURL===c.databaseURL;
+        if(!DB.cfg.firebase||same||confirm('Máy này đang dùng một cấu hình Firebase khác. Thay bằng cấu hình trong link chia sẻ?')){DB.cfg.firebase=c;setTimeout(()=>toast('✅ Đã nhận cấu hình Firebase từ link chia sẻ. Mã phòng riêng của máy này: '+DB.cfg.room,5000),300);}}
+    }catch(e){console.warn(e);}
+    history.replaceState(null,'',location.pathname+location.search);}
   await save(true);
   if(IDB.db){try{localStorage.removeItem(KEY);}catch(_){}}
 }
@@ -376,6 +382,7 @@ function ROOM(){return MODE==='scan'?PH.room:DB.cfg.room;}
 function parseFbConfig(txt){const o={};const re=/["']?(\w+)["']?\s*:\s*["']([^"']+)["']/g;let m;while((m=re.exec(txt)))o[m[1]]=m[2];return o;}
 function slimCfg(c){const o={};['apiKey','authDomain','databaseURL','projectId','appId'].forEach(k=>{if(c[k])o[k]=String(c[k]).trim();});if(o.databaseURL){let u=o.databaseURL;if(!/^https?:\/\//i.test(u))u='https://'+u;try{o.databaseURL=new URL(u).origin;}catch(_){}}return o;}
 function baseURL(){return location.href.split('#')[0];}
+function shareLink(){return `${baseURL()}#cfg=${b64e(JSON.stringify(slimCfg(DB.cfg.firebase||{})))}`;}
 function phoneLink(){return `${baseURL()}#scan&r=${DB.cfg.room}&c=${b64e(JSON.stringify(slimCfg(DB.cfg.firebase||{})))}`;}
 
 const MODE=location.hash.startsWith('#scan')?'scan':'app';
@@ -765,6 +772,12 @@ function rSettings(){
    <p class="row"><label>Database URL&nbsp;<input id="fUrl" style="width:420px;max-width:100%" value="${esc(c.databaseURL||'')}" placeholder="https://ten-du-an-default-rtdb.asia-southeast1.firebasedatabase.app"></label></p>
    <p class="row"><button class="pri" id="fSave">💾 Lưu &amp; kết nối</button><button id="fTest">🔌 Thử kết nối</button>${DB.cfg.firebase?'<button class="danger" id="fClr">Xóa cấu hình</button>':''}</p>
    <p class="small muted">Lưu ý: ai có đường link điện thoại thì gửi được câu trả lời vào phòng của thầy, vì vậy đừng đăng link công khai. Dữ liệu điểm chỉ lưu trên máy này. Firebase chỉ dùng để truyền tạm thời trong tiết học và tự xóa khi kết thúc.</p></div>
+  ${DB.cfg.firebase?`<div class="card"><h2>👥 Chia sẻ cho đồng nghiệp</h2>
+   <p class="small">Gửi link này (qua Zalo) cho giáo viên khác. Họ mở <b>một lần</b> trên laptop là phần mềm tự kết nối Firebase của thầy, không cần tự cài đặt. Mỗi máy có <b>mã phòng riêng</b> nên các thầy cô dạy cùng lúc không lẫn kết quả. Lớp học, câu hỏi, điểm của ai thì lưu trên máy người đó.</p>
+   ${location.protocol==='file:'?'<div class="warnbox small">⚠ Thầy đang mở file trên máy (file://) nên link chia sẻ chưa dùng được. Hãy mở phần mềm bằng địa chỉ GitHub Pages rồi lấy link ở đây.</div>':''}
+   <div class="qrbox"><div id="shQR"></div><div style="flex:1;min-width:220px"><div class="linkbox">${esc(shareLink())}</div>
+   <p class="row"><button class="pri" id="shCopy">📋 Chép link chia sẻ</button></p>
+   <p class="small muted">Gói Firebase miễn phí cho phép khoảng 100 kết nối cùng lúc, đủ cho khoảng 50 lớp (mỗi lớp gồm 1 laptop + 1 điện thoại) quét cùng một lúc. Chỉ chia sẻ trong trường, không đăng công khai.</p></div></div></div>`:''}
   <div class="card"><h2>Mã phòng</h2><p>Mã phòng hiện tại: <b style="font-size:20px;letter-spacing:2px">${DB.cfg.room}</b> <button id="fRoom">Đổi mã phòng</button></p><p class="small muted">Đổi mã thì phải quét lại QR trên điện thoại. Mỗi giáo viên/máy nên có mã riêng.</p></div>
   <div class="card"><h2>Đưa phần mềm lên mạng (GitHub Pages)</h2>
    <p class="small">Để điện thoại mở được, file này cần có địa chỉ <b>https://</b>. Cách làm giống trang Thư viện số: tạo repository trên GitHub → tải file này lên với tên <code>index.html</code> → Settings → Pages → chọn nhánh <b>main</b> → Save. Sau 1–2 phút có địa chỉ dạng <code>https://tenban.github.io/quet-the/</code>. Mở địa chỉ đó trên laptop để dùng, dữ liệu lớp và câu hỏi lưu trong trình duyệt của laptop.</p>
@@ -775,6 +788,7 @@ function rSettings(){
   $('#fSave').onclick=async()=>{const o=read();if(!o.apiKey){toast('Không thấy apiKey – hãy dán đúng đoạn firebaseConfig');return;}if(!o.databaseURL){toast('Thiếu Database URL – xem bước 6');return;}
     DB.cfg.firebase=o;save(true);toast('Đang kết nối…');await connectTeacher();render();setTimeout(testFb,800);};
   $('#fTest').onclick=testFb;
+  if($('#shQR')){$('#shQR').innerHTML=QR.svg(shareLink(),170);$('#shCopy').onclick=()=>navigator.clipboard.writeText(shareLink()).then(()=>toast('Đã chép link chia sẻ'));}
   $('#fClr')&&($('#fClr').onclick=()=>{if(!confirm('Xóa cấu hình Firebase?'))return;delete DB.cfg.firebase;save(true).then(()=>location.reload());});
   $('#fRoom').onclick=()=>{if(!confirm('Đổi mã phòng mới?'))return;DB.cfg.room=roomCode();save(true).then(()=>location.reload());};
   $('#bExp').onclick=()=>{const d=new Date();download(`QuetThe_saoluu_${d.getDate()}-${d.getMonth()+1}-${d.getFullYear()}.json`,new Blob([JSON.stringify(DB)],{type:'application/json'}));};
