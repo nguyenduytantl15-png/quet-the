@@ -60,6 +60,9 @@ ol li{margin-bottom:6px}
 #pv{position:fixed;inset:0;background:#0f172a;color:#fff;z-index:50;display:none;flex-direction:column}
 #pv.on{display:flex}
 .pv-top{display:flex;align-items:center;gap:12px;padding:10px 18px;background:#111c34;font-size:17px}
+.pv-scan{padding:4px 12px;border-radius:999px;background:#334155;color:#cbd5e1;font-weight:700;font-size:15px}
+.pv-scan.on{background:#dc2626;color:#fff;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.6}}
 .pv-top button,.pv-bot button{background:#1e293b;border-color:#334155;color:#fff}
 .pv-top button:hover,.pv-bot button:hover{background:#334155}
 .pv-body{flex:1;display:flex;gap:18px;padding:18px;min-height:0}
@@ -117,6 +120,10 @@ ol li{margin-bottom:6px}
 .sc-btns{display:flex;gap:8px}
 .sc-btns button{flex:1;background:#1f2937;border-color:#374151;color:#fff;font-size:17px;padding:12px 4px}
 .sc-btns button.on{background:#2563eb;border-color:#2563eb}
+.sc-scan{width:100%;margin-bottom:8px;font-size:20px;font-weight:800;padding:14px;border-radius:12px;background:#16a34a;border-color:#16a34a;color:#fff}
+.sc-scan.on{background:#dc2626;border-color:#dc2626}
+.sc-scan:disabled{background:#374151;border-color:#374151;color:#9ca3af}
+.sc-cam.scanning{box-shadow:inset 0 0 0 5px #22c55e}
 .sc-miss{font-size:13px;color:#cbd5e1;margin-top:6px;max-height:70px;overflow:auto}
 .sc-miss span{display:inline-block;background:#374151;border-radius:5px;padding:1px 6px;margin:2px}
 .sc-zoom{display:flex;align-items:center;gap:8px;font-size:13px;margin-top:6px}
@@ -374,10 +381,13 @@ async function fbInit(cfg,onConn){
     if(!firebase.apps.length)firebase.initializeApp(cfg);
     FB.cfgKey=key;FB.db=firebase.database();FB.ready=true;
     FB.db.ref('.info/connected').on('value',s=>{FB.connected=!!s.val();onConn&&onConn(FB.connected);});
+    FB.off=0;FB.db.ref('.info/serverTimeOffset').on('value',s=>{FB.off=s.val()||0;});
     return true;
   }catch(e){FB.err=e.message||String(e);console.error(e);return false;}
 }
 const rref=(p)=>FB.db.ref(`rooms/${ROOM()}/${p}`);
+function srvNow(){return Date.now()+(FB.off||0);}
+const ansOf=v=>v==null?'':(typeof v==='string'?v:(v.a||''));
 function ROOM(){return MODE==='scan'?PH.room:DB.cfg.room;}
 function parseFbConfig(txt){const o={};const re=/["']?(\w+)["']?\s*:\s*["']([^"']+)["']/g;let m;while((m=re.exec(txt)))o[m[1]]=m[2];return o;}
 function slimCfg(c){const o={};['apiKey','authDomain','databaseURL','projectId','appId'].forEach(k=>{if(c[k])o[k]=String(c[k]).trim();});if(o.databaseURL){let u=o.databaseURL;if(!/^https?:\/\//i.test(u))u='https://'+u;try{o.databaseURL=new URL(u).origin;}catch(_){}}return o;}
@@ -406,6 +416,7 @@ async function connectTeacher(){
   rref('phone').on('value',()=>{if(first){first=false;return;}phoneLast=Date.now();updConn();});
   let cfirst=true;
   rref('cmd').on('value',s=>{if(cfirst){cfirst=false;return;}const v=s.val();if(v&&v.c)handleCmd(v.c,true);});
+  rref('scan').on('value',s=>{SCAN=s.val()||null;updScanBadge();});
   updConn();
 }
 function connHTML(){
@@ -466,18 +477,28 @@ function rHome(){
 
 // ---------------- SESSION / PRESENT ----------------
 let P=null; // present state
+let SCAN=null;
+function scanOnNow(){return !!(P&&SCAN&&SCAN.on&&SCAN.sid===P.sess.id&&SCAN.q===P.qi);}
+function updScanBadge(){const b=$('#pvScan');if(!b)return;const on=scanOnNow();b.className='pv-scan '+(on?'on':'');b.innerHTML=on?'🔴 Đang quét – giơ thẻ lên!':'⏸ Chờ quét';}
+// mở/đóng khoảng thời gian nhận đáp án của từng câu (giờ máy chủ Firebase)
+function openQ(){if(!P)return;const iv=P.iv[P.qi]=P.iv[P.qi]||[];iv.push([srvNow()-300,null]);}
+function closeQ(){if(!P)return;const iv=P.iv[P.qi];if(iv&&iv.length&&iv[iv.length-1][1]===null)iv[iv.length-1][1]=srvNow()+300;}
+function validResp(q,v){if(typeof v==='string')return true;if(!v||typeof v.t!=='number')return false;const iv=P.iv[q];if(!iv)return false;return iv.some(([a,b])=>v.t>=a&&(b===null||v.t<=b));}
 function startSession(cls,set){
   const roster={};cls.students.forEach(st=>roster[st.card]=st.name);
   const qs=set?set.questions.map(q=>({qid:q.id,text:q.text,type:q.type,opts:(q.opts||[]).slice(),correct:q.correct})):[{text:'',type:'abcd',opts:['','','',''],correct:null,quick:true}];
   const sess={id:uid(),date:Date.now(),classId:cls.id,className:cls.name,setId:set?set.id:'',setName:set?set.name:'Câu hỏi nhanh',roster,questions:qs,answers:{}};
   DB.sessions.unshift(sess);save();
-  P={sess,setRef:set,qi:0,show:false,chart:false,grid:true};
+  P={sess,setRef:set,qi:0,show:false,chart:false,grid:true,iv:{}};openQ();
   $('#pv').classList.add('on');
   if(FB.ready){
     rref('roster').set(roster);
     P.respRef=rref('resp/'+sess.id);
-    P.respRef.on('value',snap=>{const v=snap.val()||{};const a={};for(const q in v){a[q]={};for(const c in v[q])a[q][c]=v[q][c];}
-      // keep answers for questions already stored locally if firebase lost them
+    P.respRef.on('value',snap=>{const v=snap.val()||{};const a={};
+      for(const q in v){a[q]={};for(const c in v[q]){const r=v[q][c];
+        if(validResp(q,r))a[q][c]=ansOf(r);               // đáp án gửi đúng lúc câu này đang mở
+        else if(sess.answers[q]&&sess.answers[q][c])a[q][c]=sess.answers[q][c]; // gửi trễ/nhầm câu: giữ đáp án cũ
+      }}
       for(const q in sess.answers)if(!a[q])a[q]=sess.answers[q];
       sess.answers=a;save();renderPresent(true);});
   }
@@ -505,7 +526,7 @@ function renderPresent(partial){
   if(partial&&$('#pvOpts')){$('#pvOpts').innerHTML=optsHTML;$('#pvCount').innerHTML=`${nAns}<small>/${cards.length} đã trả lời</small>`;if($('#pvGrid'))$('#pvGrid').innerHTML=gridHTML;bindOpts();return;}
   const img=qImg(q);
   $('#pv').innerHTML=`
-  <div class="pv-top"><b>${esc(s.className)}</b><span>Câu ${P.qi+1}/${s.questions.length}</span><span class="small connst" style="margin-left:10px">${connHTML()}</span><span class="sp"></span>
+  <div class="pv-top"><b>${esc(s.className)}</b><span>Câu ${P.qi+1}/${s.questions.length}</span><span id="pvScan" class="pv-scan"></span><span class="small connst" style="margin-left:10px">${connHTML()}</span><span class="sp"></span>
    <button id="pvFs" title="Toàn màn hình (F)">⛶</button><button id="pvEnd">✕ Kết thúc</button></div>
   <div class="pv-body">
    <div class="pv-left">
@@ -525,13 +546,14 @@ function renderPresent(partial){
    <button id="pvQuick">⚡ + Câu nhanh</button>
    <button id="pvNext" class="pri" ${P.qi>=s.questions.length-1?'disabled':''}>Câu sau ▶</button>
   </div>`;
+  updScanBadge();
   $('#pvFs').onclick=toggleFs;$('#pvEnd').onclick=endSession;
   $('#pvPrev').onclick=()=>handleCmd('prev');$('#pvNext').onclick=()=>handleCmd('next');
   $('#pvShow').onclick=()=>handleCmd(P.show?'hide':'show');
   $('#pvChart').onclick=()=>{P.chart=!P.chart;renderPresent();};
   $('#pvGridB').onclick=()=>{P.grid=!P.grid;renderPresent();};
   $('#pvReset').onclick=()=>handleCmd('reset');
-  $('#pvQuick').onclick=()=>{s.questions.push({text:'',type:'abcd',opts:['','','',''],correct:null,quick:true});P.qi=s.questions.length-1;P.show=false;save();pushLive();renderPresent();};
+  $('#pvQuick').onclick=()=>{handleCmd('quick');save();};
   bindOpts();
 }
 function bindOpts(){
@@ -539,6 +561,7 @@ function bindOpts(){
 }
 function handleCmd(c,remote){
   if(!P)return;const s=P.sess;
+  const old=P.qi;
   if(c==='next'&&P.qi<s.questions.length-1){P.qi++;P.show=false;}
   else if(c==='prev'&&P.qi>0){P.qi--;P.show=false;}
   else if(c==='show')P.show=true;
@@ -546,8 +569,10 @@ function handleCmd(c,remote){
   else if(c==='reset'){if(!remote&&!confirm('Xóa kết quả câu này để quét lại?'))return;delete s.answers[P.qi];save();if(FB.ready)rref(`resp/${s.id}/${P.qi}`).remove();}
   else if(c==='quick'){s.questions.push({text:'',type:'abcd',opts:['','','',''],correct:null,quick:true});P.qi=s.questions.length-1;P.show=false;}
   else return;
+  if(P.qi!==old)switchQ(old);
   pushLive();renderPresent();
 }
+function switchQ(old){const q=P.qi;P.qi=old;closeQ();P.qi=q;openQ();if(FB.ready)rref('scan').set({on:false,sid:P.sess.id,q:P.qi});SCAN=null;}
 function pvKey(e){if(!P||e.target.matches('input,textarea'))return;
   if(e.key==='ArrowRight'||e.key==='PageDown')handleCmd('next');else if(e.key==='ArrowLeft'||e.key==='PageUp')handleCmd('prev');
   else if(e.key===' '){e.preventDefault();handleCmd(P.show?'hide':'show');}
@@ -558,7 +583,7 @@ function toggleFs(){if(document.fullscreenElement)document.exitFullscreen();else
 function endSession(){
   if(!P)return;if(!confirm('Kết thúc tiết học? Kết quả đã được lưu trong máy.'))return;
   const s=P.sess;
-  if(FB.ready){P.respRef&&P.respRef.off();rref('live').set({open:false,ended:true,t:Date.now()});setTimeout(()=>rref('resp/'+s.id).remove(),1500);}
+  if(FB.ready){P.respRef&&P.respRef.off();rref('live').set({open:false,ended:true,t:Date.now()});rref('scan').set({on:false});setTimeout(()=>rref('resp/'+s.id).remove(),1500);}
   document.removeEventListener('keydown',pvKey);
   if(document.fullscreenElement)document.exitFullscreen();
   $('#pv').classList.remove('on');$('#pv').innerHTML='';P=null;save(true);
@@ -818,7 +843,7 @@ function initScanner(){
    <div class="sc-q" id="scQ">${PH.test?'Chế độ thử: giơ thẻ trước camera, xem chữ hiện trên ô có đúng không.':'Đang chờ laptop bắt đầu tiết học…'}</div>
    <div class="sc-cam" id="scCam"><canvas id="scCv"></canvas><span class="sc-fps" id="scFps"></span><div class="sc-count" id="scCount" style="display:none"></div>
     <div class="sc-start" id="scStart">${(!PH.test&&!PH.room)?'<p>Chưa có thông tin phòng.<br>Hãy quét mã QR trên laptop (mục ▶ Trình chiếu) để mở trang này.</p>':'<p style="font-size:17px">Cầm điện thoại dọc, lia chậm qua cả lớp.<br>Đứng cách học sinh khoảng 3–6 m là tốt nhất.</p><button class="pri big" id="scGo">📷 Bật camera</button>'}<p class="small" style="color:#94a3b8">Nếu không bật được camera: mở trang bằng <b>Chrome</b> (không dùng trình duyệt trong Zalo) và cho phép quyền Camera.</p></div></div>
-   <div class="sc-bot">${PH.test?`<div class="sc-btns"><button id="scClear">🧹 Xóa kết quả thử</button></div>`:`<div class="sc-btns"><button id="scPrev">◀</button><button id="scShow">👁 Đáp án</button><button id="scReset">⟳ Quét lại</button><button id="scNext">▶</button></div>`}
+   <div class="sc-bot">${PH.test?`<div class="sc-btns"><button id="scClear">🧹 Xóa kết quả thử</button></div>`:`<button class="sc-scan" id="scScan" disabled>Chờ laptop…</button><div class="sc-btns"><button id="scPrev">◀</button><button id="scShow">👁 Đáp án</button><button id="scReset">⟳ Quét lại</button><button id="scNext">▶</button></div>`}
     <div class="sc-zoom" id="scZoomBox" style="display:none">🔍<input type="range" id="scZoom"><span id="scZoomV"></span></div>
     <div class="sc-miss" id="scMiss"></div></div>`;
   $('#scRes').value=String(PH.maxSide);$('#scRes').onchange=e=>{PH.maxSide=+e.target.value;try{const s=JSON.parse(localStorage.getItem('quetthe_phone')||'{}');s.maxSide=PH.maxSide;localStorage.setItem('quetthe_phone',JSON.stringify(s));}catch(_){}};
@@ -830,6 +855,7 @@ function initScanner(){
     const cmd=c=>{if(!FB.ready){alert('Chưa kết nối Firebase');return;}if(c==='reset'&&!confirm('Xóa kết quả câu này để quét lại?'))return;rref('cmd').set({c,t:Date.now(),r:Math.random()});};
     $('#scPrev').onclick=()=>cmd('prev');$('#scNext').onclick=()=>cmd('next');$('#scReset').onclick=()=>cmd('reset');
     $('#scShow').onclick=()=>cmd(PH.live&&PH.live.show?'hide':'show');
+    $('#scScan').onclick=()=>setScan(!PH.scanOn);
     if(PH.room&&PH.cfg)phoneConnect();
   }
   updScanUI();
@@ -842,12 +868,27 @@ async function phoneConnect(){
   rref('live').on('value',s=>{PH.live=s.val();onLive();});
   setInterval(()=>{if(FB.ready)rref('phone').set({t:Date.now(),r:Math.random()});},4000);
 }
+PH.scanOn=false;
+function setScan(on){
+  if(on&&(!PH.live||!FB.ready))return;
+  if(on&&!PH.running){alert('Bấm “📷 Bật camera” trước.');return;}
+  PH.scanOn=on;PH.stab={};
+  if(FB.ready&&PH.live)rref('scan').set({on,sid:PH.live.sid,q:PH.live.q,t:Date.now()});
+  if(navigator.vibrate)navigator.vibrate(on?40:[20,40,20]);
+  updScanBtn();
+}
+function updScanBtn(){const b=$('#scScan');if(!b)return;const L=PH.live;
+  $('#scCam')&&$('#scCam').classList.toggle('scanning',!!PH.scanOn);
+  if(!L){b.disabled=true;b.className='sc-scan';b.textContent='Chờ laptop bắt đầu…';return;}
+  b.disabled=false;b.className='sc-scan'+(PH.scanOn?' on':'');b.textContent=PH.scanOn?`⏸ Đang quét câu ${L.q+1}… (bấm để dừng)`:`▶ Quét câu ${L.q+1}`;}
 function onLive(){
   const L=PH.live;
-  if(!L||!L.open){PH.live=L&&L.open?L:null;$('#scQ').textContent=L&&L.ended?'Tiết học đã kết thúc.':'Đang chờ laptop bắt đầu tiết học…';if(PH.respRef){PH.respRef.off();PH.respRef=null;PH.respKey='';}PH.resp={};updScanUI();return;}
+  if(!L||!L.open){PH.live=L&&L.open?L:null;PH.scanOn=false;updScanBtn();$('#scQ').textContent=L&&L.ended?'Tiết học đã kết thúc.':'Đang chờ laptop bắt đầu tiết học…';if(PH.respRef){PH.respRef.off();PH.respRef=null;PH.respKey='';}PH.resp={};updScanUI();return;}
   const key=L.sid+'/'+L.q;
   if(key!==PH.respKey){if(PH.respRef)PH.respRef.off();PH.respKey=key;PH.resp={};PH.sent={};PH.stab={};
-    PH.respRef=rref('resp/'+key);PH.respRef.on('value',s=>{PH.resp=s.val()||{};PH.sent=Object.assign({},PH.resp);updScanUI();});}
+    if(PH.scanOn){PH.scanOn=false;if(navigator.vibrate)navigator.vibrate([20,40,20]);} // sang câu mới: dừng quét, chờ thầy bấm Quét
+    PH.respRef=rref('resp/'+key);PH.respRef.on('value',s=>{const v=s.val()||{};PH.resp={};for(const c in v)PH.resp[c]=ansOf(v[c]);PH.sent=Object.assign({},PH.resp);updScanUI();});}
+  updScanBtn();
   $('#scQ').innerHTML=`<b>Câu ${L.q+1}/${L.total}</b> · ${esc(L.cls||'')}${L.show?' · <span style="color:#4ade80">đang hiện đáp án'+(L.correct>=0?' '+LET[L.correct]:'')+'</span>':''}<br>${esc(L.text||'(câu hỏi nhanh)')}`;
   $('#scShow')&&($('#scShow').classList.toggle('on',!!L.show));
   updScanUI();
@@ -926,8 +967,9 @@ function handleDets(dets){
     if(!ok)continue;
     if(PH.test){if(PH.seen[c]!==d.letter){PH.seen[c]=d.letter;changed=true;}continue;}
     if(!PH.live||!FB.ready)continue;
+    if(!PH.scanOn){d.paused=true;continue;}
     const known=!Object.keys(PH.roster).length||PH.roster[c]!==undefined;d.known=known;if(!known)continue;
-    if(PH.sent[c]!==d.letter){const was=PH.sent[c];PH.sent[c]=d.letter;PH.resp[c]=d.letter;rref(`resp/${PH.live.sid}/${PH.live.q}/${c}`).set(d.letter);changed=true;d.changed=!!was;if(navigator.vibrate)navigator.vibrate(was?[15,60,15]:15);}
+    if(PH.sent[c]!==d.letter){const was=PH.sent[c];PH.sent[c]=d.letter;PH.resp[c]=d.letter;rref(`resp/${PH.live.sid}/${PH.live.q}/${c}`).set({a:d.letter,t:firebase.database.ServerValue.TIMESTAMP});changed=true;d.changed=!!was;if(navigator.vibrate)navigator.vibrate(was?[15,60,15]:15);}
   }
   if(changed)updScanUI();
 }
@@ -942,7 +984,8 @@ function drawOverlay(){
   const L=PH.live;
   for(const d of PH.dets){
     let col='#facc15';
-    if(d.ok){col='#3b82f6';if(PH.test)col='#22c55e';else if(d.known===false)col='#9ca3af';else if(L&&L.show&&L.correct>=0)col=d.letter===LET[L.correct]?'#22c55e':'#ef4444';}
+    if(d.paused)col='#9ca3af';
+    else if(d.ok){col='#3b82f6';if(PH.test)col='#22c55e';else if(d.known===false)col='#9ca3af';else if(L&&L.show&&L.correct>=0)col=d.letter===LET[L.correct]?'#22c55e':'#ef4444';}
     const P=d.corners.map(p=>[ox+p[0]*f,oy+p[1]*f]);
     ctx.lineWidth=3;ctx.strokeStyle=col;ctx.fillStyle=col+'55';ctx.beginPath();P.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.closePath();ctx.fill();ctx.stroke();
     const showL=PH.test||(L&&L.show);const nm=shortName(PH.roster[d.id]);const who=nm||`${d.id}`;const label=d.amb?who:(showL?`${who}·${d.letter}`:who);
